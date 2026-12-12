@@ -7,7 +7,8 @@ MINI CONSOLE — мини-приставка для терминала на iPho
 Запуск:  python3 mini_console.py
 
 Игры: Змейка, 2048, Крестики-нолики, Сапёр, Угадай число,
-      Камень-ножницы-бумага. Управление — буквами W A S D
+      Камень-ножницы-бумага, Морской бой, Блэкджек, Пятнашки,
+      Виселица, Быки и коровы, Устный счёт. Управление — буквами W A S D
       (удобно на экранной клавиатуре), ввод подтверждается Enter.
 """
 import json
@@ -169,13 +170,13 @@ def snake_text():
     finish_snake(g)
 
 
-def snake_curses():
+def snake_curses(base=300):
     """Змейка в реальном времени (нужен модуль curses — есть в iSH)."""
     import curses
 
     def run(scr):
         curses.curs_set(0)
-        scr.timeout(160)
+        scr.timeout(base)
         try:
             curses.start_color()
             curses.use_default_colors()
@@ -215,7 +216,7 @@ def snake_curses():
             elif 0 <= k < 256:
                 g.turn(chr(k).lower())
             g.step()
-            scr.timeout(max(70, 160 - g.score // 2))
+            scr.timeout(max(base // 2, base - g.score // 2))
         return g
 
     g = curses.wrapper(run)
@@ -236,8 +237,10 @@ def snake_menu():
     print("  2  Пошаговая (работает везде)")
     m = ask()
     if m == "1":
+        print("\n  Скорость:  1 Медленно  2 Средне  3 Быстро")
+        sp = {"1": 400, "2": 260, "3": 150}.get(ask(), 400)
         try:
-            snake_curses()
+            snake_curses(sp)
             return
         except Exception as e:
             print(red(f"  curses недоступен ({e.__class__.__name__})."))
@@ -567,6 +570,376 @@ def rps():
         record("rps_best", me)
 
 
+# ───────────────────────── МОРСКОЙ БОЙ ─────────────────────────
+def battleship():
+    N = 6
+    L = "abcdef"
+    SHIPS = [3, 2, 2, 1, 1]
+
+    def place():
+        while True:
+            occ, ships = set(), []
+            ok = True
+            for size in SHIPS:
+                for _ in range(200):
+                    horiz = random.random() < 0.5
+                    r = random.randrange(N - (0 if horiz else size - 1))
+                    c = random.randrange(N - (size - 1 if horiz else 0))
+                    cells = {(r, c + i) if horiz else (r + i, c)
+                             for i in range(size)}
+                    halo = {(a + dr, b + dc) for a, b in cells
+                            for dr in (-1, 0, 1) for dc in (-1, 0, 1)}
+                    if not halo & occ:
+                        occ |= cells
+                        ships.append(cells)
+                        break
+                else:
+                    ok = False
+                    break
+            if ok:
+                return ships
+
+    mine, enemy = place(), place()
+    my_shots, cpu_shots = set(), set()
+    cpu_targets = []
+    log = ""
+
+    def all_cells(ships):
+        return set().union(*ships)
+
+    def sunk(ships, shots, cell):
+        for s in ships:
+            if cell in s:
+                return s <= shots
+        return False
+
+    def draw():
+        header("МОРСКОЙ БОЙ")
+        print("   ТВОЁ ПОЛЕ        ПОЛЕ ВРАГА")
+        hdr = " ".join(L.upper())
+        print("   " + cyn(hdr) + "      " + cyn(hdr))
+        me_cells, en_cells = all_cells(mine), all_cells(enemy)
+        for r in range(N):
+            a, b = [], []
+            for c in range(N):
+                p = (r, c)
+                if p in cpu_shots:
+                    a.append(red("X") if p in me_cells else dim("o"))
+                else:
+                    a.append(grn("#") if p in me_cells else dim("·"))
+                if p in my_shots:
+                    b.append(red("X") if p in en_cells else dim("o"))
+                else:
+                    b.append(dim("·"))
+            print(f" {cyn(str(r + 1))} " + " ".join(a) +
+                  f"    {cyn(str(r + 1))} " + " ".join(b))
+        print(dim("\n # корабль  X попал  o мимо"))
+        if log:
+            print(log)
+
+    def parse(s):
+        s = s.replace(" ", "")
+        if len(s) == 2 and s[0] in L and s[1].isdigit() and 1 <= int(s[1]) <= N:
+            return int(s[1]) - 1, L.index(s[0])
+        return None
+
+    while True:
+        draw()
+        cmd = ask(" Выстрел (например b3), q-выход: ")
+        if cmd == "q":
+            return
+        p = parse(cmd)
+        if not p or p in my_shots:
+            continue
+        my_shots.add(p)
+        if p in all_cells(enemy):
+            log = grn(" Ты: ПОПАЛ!") + (mag(" Корабль потоплен!")
+                                        if sunk(enemy, my_shots, p) else "")
+            if all_cells(enemy) <= my_shots:
+                draw()
+                print(grn("\n  ПОБЕДА! Флот врага уничтожен 🏆"))
+                SCORES["bs_wins"] = SCORES.get("bs_wins", 0) + 1
+                record("bs_wins", SCORES["bs_wins"])
+                break
+            continue  # попал — стреляешь ещё раз
+        log = dim(" Ты: мимо.")
+        # ход компьютера (тоже стреляет снова при попадании)
+        while True:
+            cpu_targets[:] = [t for t in cpu_targets if t not in cpu_shots]
+            if cpu_targets:
+                q = cpu_targets.pop(0)
+            else:
+                q = random.choice([(r, c) for r in range(N) for c in range(N)
+                                   if (r, c) not in cpu_shots])
+            cpu_shots.add(q)
+            if q in all_cells(mine):
+                log += red(f"\n Враг: {L[q[1]].upper()}{q[0] + 1} — попал!")
+                if sunk(mine, cpu_shots, q):
+                    cpu_targets.clear()
+                else:
+                    r, c = q
+                    cpu_targets += [(r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)]
+                    cpu_targets[:] = [t for t in cpu_targets
+                                      if 0 <= t[0] < N and 0 <= t[1] < N]
+                if all_cells(mine) <= cpu_shots:
+                    draw()
+                    print(red("\n  Твой флот потоплен 😢"))
+                    pause()
+                    return
+            else:
+                log += dim(f"\n Враг: {L[q[1]].upper()}{q[0] + 1} — мимо.")
+                break
+    pause()
+
+
+# ───────────────────────── БЛЭКДЖЕК (21) ─────────────────────────
+def blackjack():
+    chips = SCORES.get("bj_chips", 100)
+    if chips <= 0:
+        chips = 100
+    suits = "♠♥♦♣"
+    ranks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]
+
+    def value(hand):
+        v = sum(10 if r in "JQK" else 11 if r == "A" else int(r) for r, _ in hand)
+        aces = sum(r == "A" for r, _ in hand)
+        while v > 21 and aces:
+            v -= 10
+            aces -= 1
+        return v
+
+    def show(hand, hide=False):
+        out = []
+        for i, (r, s) in enumerate(hand):
+            if hide and i == 1:
+                out.append(dim("[??]"))
+            else:
+                card = f"[{r}{s}]"
+                out.append(red(card) if s in "♥♦" else bold(card))
+        return " ".join(out)
+
+    while chips > 0:
+        header("БЛЭКДЖЕК 21")
+        print(f"  Фишки: {yel(chips)}")
+        bet = ask(f"  Ставка (1-{chips}, q-выход): ")
+        if bet == "q":
+            break
+        if not bet.isdigit() or not 1 <= int(bet) <= chips:
+            continue
+        bet = int(bet)
+        deck = [(r, s) for r in ranks for s in suits]
+        random.shuffle(deck)
+        me, dealer = [deck.pop(), deck.pop()], [deck.pop(), deck.pop()]
+        while value(me) < 21:
+            header("БЛЭКДЖЕК 21")
+            print(f"  Ставка: {yel(bet)}\n")
+            print(f"  Дилер: {show(dealer, True)}")
+            print(f"  Ты:    {show(me)}  = {cyn(value(me))}\n")
+            m = ask("  1 Ещё карту   2 Хватит: ")
+            if m == "1":
+                me.append(deck.pop())
+            elif m == "2":
+                break
+        mv = value(me)
+        if mv <= 21:
+            while value(dealer) < 17:
+                dealer.append(deck.pop())
+        dv = value(dealer)
+        header("БЛЭКДЖЕК 21")
+        print(f"  Дилер: {show(dealer)}  = {cyn(dv)}")
+        print(f"  Ты:    {show(me)}  = {cyn(mv)}\n")
+        if mv > 21:
+            print(red("  Перебор! Ты проиграл.")); chips -= bet
+        elif dv > 21 or mv > dv:
+            print(grn("  Ты выиграл! 💰")); chips += bet
+        elif mv < dv:
+            print(red("  Дилер выиграл.")); chips -= bet
+        else:
+            print(yel("  Ничья."))
+        SCORES["bj_chips"] = chips
+        record("bj_best", chips)
+        pause("Enter — дальше")
+    if chips <= 0:
+        print(red("\n  Фишки кончились. В следующий раз дадим 100."))
+        SCORES["bj_chips"] = 0
+        pause()
+    SCORES["bj_chips"] = max(chips, 0)
+    _save()
+
+
+def _save():
+    try:
+        with open(SCORES_FILE, "w") as f:
+            json.dump(SCORES, f)
+    except Exception:
+        pass
+
+
+# ───────────────────────── ПЯТНАШКИ ─────────────────────────
+def fifteen():
+    n = 4
+    b = list(range(1, n * n)) + [0]
+    moves = {"w": (1, 0), "s": (-1, 0), "a": (0, 1), "d": (0, -1)}
+
+    def do(k):
+        z = b.index(0)
+        zr, zc = divmod(z, n)
+        dr, dc = moves[k]
+        r, c = zr + dr, zc + dc
+        if 0 <= r < n and 0 <= c < n:
+            b[z], b[r * n + c] = b[r * n + c], 0
+            return True
+        return False
+
+    for _ in range(300):
+        do(random.choice("wasd"))
+    goal = list(range(1, n * n)) + [0]
+    steps = 0
+    while b != goal:
+        header("ПЯТНАШКИ")
+        print(f"  Ходов: {yel(steps)}   Рекорд: {SCORES.get('fifteen', '—')}")
+        sep = "  +" + "+".join(["----"] * n) + "+"
+        print(sep)
+        for r in range(n):
+            cells = []
+            for c in range(n):
+                v = b[r * n + c]
+                if not v:
+                    cells.append("    ")
+                else:
+                    t = str(v).center(4)
+                    cells.append(grn(t) if v == r * n + c + 1 else cyn(t))
+            print("  |" + "|".join(cells) + "|")
+            print(sep)
+        print(dim("  wasd — двигать плитку в пустое место"))
+        print(dim("  зелёные стоят на месте, q — выход"))
+        cmd = ask()
+        if cmd == "q":
+            return
+        for ch in cmd:
+            if ch in moves and do(ch):
+                steps += 1
+    header("ПЯТНАШКИ")
+    print(grn(f"\n  Собрано за {steps} ходов! 🧩"))
+    if record("fifteen", steps, higher_better=False):
+        print("  " + mag("★ Новый рекорд! ★"))
+    pause()
+
+
+# ───────────────────────── ВИСЕЛИЦА ─────────────────────────
+WORDS = ("кошка собака телефон компьютер приставка джойстик ракета планета "
+         "дракон рыцарь замок пират сокровище остров вулкан пингвин жираф "
+         "черепаха шоколад мороженое велосипед самолёт робот космос звезда "
+         "радуга молния футбол хоккей шахматы барабан гитара пицца арбуз "
+         "крокодил бегемот кенгуру медведь лисица снеговик карандаш").split()
+
+GALLOWS = [
+    "  +---+\n  |   |\n      |\n      |\n      |\n =====",
+    "  +---+\n  |   |\n  O   |\n      |\n      |\n =====",
+    "  +---+\n  |   |\n  O   |\n  |   |\n      |\n =====",
+    "  +---+\n  |   |\n  O   |\n /|   |\n      |\n =====",
+    "  +---+\n  |   |\n  O   |\n /|\\  |\n      |\n =====",
+    "  +---+\n  |   |\n  O   |\n /|\\  |\n /    |\n =====",
+    "  +---+\n  |   |\n  O   |\n /|\\  |\n / \\  |\n =====",
+]
+
+
+def hangman():
+    word = random.choice(WORDS)
+    guessed, wrong = set(), []
+    norm = lambda ch: "е" if ch == "ё" else ch
+    while True:
+        header("ВИСЕЛИЦА")
+        print(red(GALLOWS[len(wrong)]))
+        shown = " ".join(ch.upper() if norm(ch) in guessed else "_" for ch in word)
+        print("\n  " + bold(shown))
+        print(f"\n  Мимо: {red(' '.join(wrong)) or '—'}")
+        if all(norm(ch) in guessed for ch in word):
+            print(grn(f"\n  Угадал! 🎉"))
+            SCORES["hang_wins"] = SCORES.get("hang_wins", 0) + 1
+            record("hang_wins", SCORES["hang_wins"])
+            break
+        if len(wrong) >= len(GALLOWS) - 1:
+            print(red(f"\n  Проиграл. Слово: {word.upper()}"))
+            break
+        g = ask("\n  Буква (русская), q-выход: ")
+        if g == "q":
+            return
+        if len(g) != 1 or not ("а" <= g <= "я" or g == "ё"):
+            continue
+        g = norm(g)
+        if g in guessed or g in wrong:
+            continue
+        if g in map(norm, word):
+            guessed.add(g)
+        else:
+            wrong.append(g)
+    pause()
+
+
+# ───────────────────────── БЫКИ И КОРОВЫ ─────────────────────────
+def bulls_cows():
+    secret = "".join(random.sample("0123456789", 4))
+    history = []
+    while True:
+        header("БЫКИ И КОРОВЫ")
+        print("  Угадай 4 разные цифры.")
+        print(dim("  Бык = цифра на своём месте"))
+        print(dim("  Корова = цифра есть, но не там\n"))
+        for g, b, c in history[-10:]:
+            print(f"   {g}   {grn(str(b) + 'Б')} {yel(str(c) + 'К')}")
+        s = ask(f"\n  Попытка {len(history) + 1} (q-выход): ")
+        if s == "q":
+            return
+        if len(s) != 4 or not s.isdigit() or len(set(s)) != 4:
+            continue
+        b = sum(x == y for x, y in zip(s, secret))
+        c = len(set(s) & set(secret)) - b
+        history.append((s, b, c))
+        if b == 4:
+            header("БЫКИ И КОРОВЫ")
+            print(grn(f"\n  Угадал {secret} за {len(history)} попыток! 🐂"))
+            if record("bulls", len(history), higher_better=False):
+                print("  " + mag("★ Новый рекорд! ★"))
+            break
+    pause()
+
+
+# ───────────────────────── УСТНЫЙ СЧЁТ ─────────────────────────
+def math_quiz():
+    header("УСТНЫЙ СЧЁТ")
+    print("  10 примеров на скорость. Поехали!")
+    pause("Enter — старт")
+    right = 0
+    t0 = time.time()
+    for i in range(1, 11):
+        op = random.choice("+-×")
+        if op == "+":
+            a, b = random.randint(5, 99), random.randint(5, 99); ans = a + b
+        elif op == "-":
+            a = random.randint(20, 99); b = random.randint(1, a); ans = a - b
+        else:
+            a, b = random.randint(2, 12), random.randint(2, 12); ans = a * b
+        header(f"УСТНЫЙ СЧЁТ  {i}/10")
+        s = ask(f"\n   {a} {op} {b} = ")
+        if s == "q":
+            return
+        if s.lstrip("-").isdigit() and int(s) == ans:
+            right += 1
+            print(grn("   Верно!"))
+        else:
+            print(red(f"   Неверно, {ans}"))
+        time.sleep(0.6)
+    secs = int(time.time() - t0)
+    score = max(0, right * 100 - secs * 2)
+    header("УСТНЫЙ СЧЁТ")
+    print(f"\n  Верно: {grn(right)}/10   Время: {secs} c")
+    print(f"  Очки: {yel(score)}")
+    if score and record("math", score):
+        print("  " + mag("★ Новый рекорд! ★"))
+    pause()
+
+
 # ───────────────────────── МЕНЮ ─────────────────────────
 LOGO = r"""
   __  __ ___ _  _ ___
@@ -583,6 +956,12 @@ GAMES = [
     ("Сапёр", minesweeper),
     ("Угадай число", guess_number),
     ("Камень-ножницы-бумага", rps),
+    ("Морской бой", battleship),
+    ("Блэкджек 21", blackjack),
+    ("Пятнашки", fifteen),
+    ("Виселица", hangman),
+    ("Быки и коровы", bulls_cows),
+    ("Устный счёт", math_quiz),
 ]
 
 
@@ -592,10 +971,16 @@ def show_scores():
             ("Крестики (побед)", "ttt_wins", ""),
             ("Сапёр (время)", "mines_time", " c"),
             ("Угадай (попыток)", "guess", ""),
-            ("КНБ (лучший счёт)", "rps_best", "")]
+            ("КНБ (лучший счёт)", "rps_best", ""),
+            ("Морской бой (побед)", "bs_wins", ""),
+            ("Блэкджек (фишки)", "bj_best", ""),
+            ("Пятнашки (ходов)", "fifteen", ""),
+            ("Виселица (побед)", "hang_wins", ""),
+            ("Быки (попыток)", "bulls", ""),
+            ("Устный счёт", "math", "")]
     for name, key, suf in rows:
         v = SCORES.get(key)
-        print(f"  {name:<20}{yel(str(v) + suf) if v is not None else dim('—')}")
+        print(f"  {name:<22}{yel(str(v) + suf) if v is not None else dim('—')}")
     pause()
 
 
@@ -617,7 +1002,7 @@ def main():
         clear()
         print(mag(LOGO))
         for i, (name, _) in enumerate(GAMES, 1):
-            print(f"   {cyn(str(i))}  {name}")
+            print(f"  {cyn(str(i).rjust(2))}  {name}")
         print(f"   {cyn('r')}  Рекорды")
         print(f"   {cyn('q')}  Выключить\n")
         m = ask(" Выбор: ")
